@@ -20,9 +20,37 @@ At C = 1, AR, DFlash2 and 2DSD use one GPU each. SSD and RelayLoop use two. Rela
 
 ### Multi-Concurrency Performance
 
-At C = 16, all methods use two GPUs. AR, DFlash2 and 2DSD split the requests between two independent replicas (DP2). RelayLoop averages **1,161.87 tok/s**, or **2.60×** the throughput of AR + DP2.
+All methods use two A100s. AR, DFlash2 and 2DSD split requests between two independent replicas (DP2). SSD and RelayLoop use both GPUs to process each request.
 
-![Speedup over two-GPU data-parallel AR at concurrency 16](assets/multi-c16.png)
+Expand a row to see all six benchmarks. Each row shows RelayLoop’s average total throughput and speedup over AR + DP2.
+
+<details>
+<summary><strong>C = 2</strong> · 397.83 tok/s · <strong>2.78×</strong></summary>
+
+![Speedup over AR + DP2 across six benchmarks at 2 concurrent requests](assets/multi-c2.png)
+
+</details>
+
+<details>
+<summary><strong>C = 4</strong> · 607.50 tok/s · <strong>2.86×</strong></summary>
+
+![Speedup over AR + DP2 across six benchmarks at 4 concurrent requests](assets/multi-c4.png)
+
+</details>
+
+<details>
+<summary><strong>C = 8</strong> · 886.85 tok/s · <strong>2.78×</strong></summary>
+
+![Speedup over AR + DP2 across six benchmarks at 8 concurrent requests](assets/multi-c8.png)
+
+</details>
+
+<details open>
+<summary><strong>C = 16</strong> · 1,161.87 tok/s · <strong>2.60×</strong></summary>
+
+![Speedup over AR + DP2 across six benchmarks at 16 concurrent requests](assets/multi-c16.png)
+
+</details>
 
 ## Installation
 
