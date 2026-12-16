@@ -1,6 +1,6 @@
 # RelayLoop: Relaying the Loop Across GPUs for Speculative Decoding of Looped Transformers
 
-[Project page](https://continuous-loop.github.io/) · [Installation](#installation) · [Usage](#usage) · [Citation](#citation)
+[Project page](https://relayloop.github.io/) · [Installation](#installation) · [Usage](#usage) · [Citation](#citation) · [Apache License 2.0](LICENSE)
 
 RelayLoop overlaps verification of the current block with drafting and early execution of the next block on a second GPU. At the end of Loop 1, the producer checks whether the previous block's final verification is ready. If verification is still running, the producer starts Loop 2 locally and the GPUs exchange roles. Otherwise, the verifier takes the ready requests and the producer keeps drafting.
 
@@ -121,7 +121,7 @@ The first run compiles kernels and captures CUDA Graphs automatically. Runs with
   title  = {RelayLoop: Relaying the Loop Across GPUs for Speculative Decoding of Looped Transformers},
   author = {Wei, Linye and Liang, Yihao},
   year   = {2026},
-  url    = {https://continuous-loop.github.io/}
+  url    = {https://relayloop.github.io/}
 }
 ```
 
@@ -131,6 +131,4 @@ We thank [Thinking Machines Lab](https://huggingface.co/thinkingmachines) for Va
 
 ## Contact
 
-[Linye Wei](mailto:lywei25@stu.pku.edu.cn) · [Yihao Liang](mailto:yihaoliang.dev@gmail.com)
-
-[Apache License 2.0](LICENSE)
+If you have any questions, please contact us via email [lywei25@stu.pku.edu.cn](mailto:lywei25@stu.pku.edu.cn) or [yihaoliang.dev@gmail.com](mailto:yihaoliang.dev@gmail.com).
