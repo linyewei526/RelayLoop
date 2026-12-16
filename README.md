@@ -1,6 +1,6 @@
 # RelayLoop: Relaying the Loop Across GPUs for Speculative Decoding of Looped Transformers
 
-[Project page](https://relayloop.github.io/) · [Installation](#installation) · [Usage](#usage) · [Citation](#citation) · [Apache License 2.0](LICENSE)
+[Project page](https://relayloop.github.io/) · [Installation](#installation) · [Usage](#usage) · [Citation](#citation)
 
 RelayLoop overlaps verification of the current block with drafting and early execution of the next block on a second GPU. At the end of Loop 1, the producer checks whether the previous block's final verification is ready. If verification is still running, the producer starts Loop 2 locally and the GPUs exchange roles. Otherwise, the verifier takes the ready requests and the producer keeps drafting.
 
