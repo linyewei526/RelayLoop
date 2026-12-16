@@ -2,21 +2,9 @@
 
 [Project page](https://relayloop.github.io/) · [Installation](#installation) · [Usage](#usage) · [Citation](#citation)
 
-RelayLoop overlaps verification of the current block with drafting and early execution of the next block on a second GPU. At the end of Loop 1, the producer checks whether the previous block's final verification is ready. If verification is still running, the producer starts Loop 2 locally and the GPUs exchange roles. Otherwise, the verifier takes the ready requests and the producer keeps drafting.
+RelayLoop splits a looped transformer's recurrent loop across two GPUs so GPU B prepares the next block while GPU A finishes verifying the current one. On a single request, it decodes at **3.58×** the speed of autoregressive decoding (AR) and **1.40×** that of DFlash2. With 2–16 concurrent requests, it reaches **2.95–3.11×** AR and **1.04–1.16×** DFlash2, even when each baseline runs a copy on both GPUs (DP=2). No extra training is needed.
 
-Pre-verification also estimates how many positions to carry forward. RelayLoop packs shorter prefixes when that estimate arrives in time for Loop 3 or the post-loop layers. If it arrives too late, verification runs at full width. Only the full-depth target can commit tokens.
-
-This release supports **TML-d24-varloop-research** with **three loops** and its **DFlash2** drafter. Each speculative block contains an anchor and seven proposals. More models are coming soon.
-
-## Results
-
-### Speedup over AR (DP=2) on two A100s
-
-Each row shows RelayLoop’s **full-concurrency decode throughput** and **speedup over AR**. We average each metric equally across six benchmarks. Expand a row for the per-benchmark results or [open the interactive chart](https://relayloop.github.io/#fig-speedup).
-
-With one request, AR, DFlash2 and 2DSD use one GPU. At higher concurrency, each runs two data-parallel replicas. SSD and RelayLoop use both GPUs at every concurrency.
-
-<details>
+<details open>
 <summary><strong>C = 1</strong> · 263.49 decode tok/s · <strong>3.58×</strong></summary>
 
 ![Decode speedup over AR across six benchmarks at C = 1](assets/multi-c1.png)
@@ -44,7 +32,7 @@ With one request, AR, DFlash2 and 2DSD use one GPU. At higher concurrency, each 
 
 </details>
 
-<details open>
+<details>
 <summary><strong>C = 16</strong> · 1,663.63 decode tok/s · <strong>3.05×</strong></summary>
 
 ![Decode speedup over AR across six benchmarks at C = 16](assets/multi-c16.png)
@@ -66,6 +54,8 @@ python -m pip check
 ```
 
 ### Model and data paths
+
+This release supports **TML-d24-varloop-research** with **three loops** and its **DFlash2** drafter. Each speculative block contains an anchor and seven proposals. More models are coming soon.
 
 Download the [VarLoop target](https://huggingface.co/thinkingmachines/TML-d24-varloop-research) and the [DFlash2 drafter](https://huggingface.co/minseo25/2dsd-inkling-2-mini-varloop-dflash2-drafter) as complete local snapshots. Keep the tokenizer, chat template, generation config and the drafter's learned mask with the weights. AR-only runs can omit `--draft-path`.
 
