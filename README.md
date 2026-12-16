@@ -153,7 +153,7 @@ The first run compiles kernels and captures CUDA Graphs automatically. Runs with
 
 ## Acknowledgements
 
-We thank [Thinking Machines Lab](https://huggingface.co/thinkingmachines) for VarLoop, the [2DSD authors](https://github.com/SqueezeAILab/2DSD/tree/235daccf8ead396d6cb88238ad41793cac4b9d8b) for their implementation and DFlash2 checkpoint, and the [vLLM](https://github.com/vllm-project/vllm), [PyTorch](https://pytorch.org/) and [Triton](https://github.com/triton-lang/triton) teams for the inference and compiler tools.
+We thank [Thinking Machines Lab](https://huggingface.co/thinkingmachines) for VarLoop, the [2DSD](https://github.com/SqueezeAILab/2DSD/tree/235daccf8ead396d6cb88238ad41793cac4b9d8b) authors for their implementation and DFlash2 checkpoint, and the [vLLM](https://github.com/vllm-project/vllm), [PyTorch](https://pytorch.org/) and [Triton](https://github.com/triton-lang/triton) teams for the inference and compiler tools.
 
 ## Contact
 
