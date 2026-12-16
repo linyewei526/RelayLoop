@@ -1,0 +1,8 @@
+# Tested on Linux x86_64 with Python 3.11 and A100 GPUs.
+torch==2.13.0
+triton==3.7.1
+vllm==0.30.0
+transformers==5.25.0
+safetensors==0.8.0
+numpy==2.3.5
+pyarrow==25.0.1
