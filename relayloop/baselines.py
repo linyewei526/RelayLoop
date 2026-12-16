@@ -75,6 +75,8 @@ class Engine:
                 pad = (seed * ((n + len(seed) - 1) // len(seed)))[:n]
                 self.both("prefill", [([(0, dict(id="warm", ids=pad))], 1)] * len(self.ch))
             self.warmed = True
+        full_tokens = 0
+        full_seconds = 0.0
         start = perf_counter()
         while live or at < len(rows):
             jobs = list(zip(sorted(set(range(self.c)) - live), rows[at:]))
@@ -109,16 +111,20 @@ class Engine:
                 continue
             self.stop.clear()
             replies = self.both("decode", [None] * len(self.ch))
-            effective = replies
-            for rank, reply in enumerate(effective):
+            # Ranks decode concurrently until a slot finishes. Count one wall interval
+            # and all committed tokens, including the final step before a refill.
+            if len(live) == self.c:
+                full_tokens += sum(r["tokens"] for r in replies)
+                full_seconds += max(r["end"] for r in replies) - min(r["start"] for r in replies)
+            for rank, reply in enumerate(replies):
                 outputs.update(reply["outputs"])
                 for r, (key, size) in reply["done"].items():
                     live.remove(rank * self.lanes + r)
                     lengths[key] = size
-            assert any(a["done"] for a in effective)
+            assert any(a["done"] for a in replies)
         wall = perf_counter() - start
         assert len(lengths) == len(rows)
-        result = stats(sum(lengths.values()), wall)
+        result = stats(sum(lengths.values()), wall, full_tokens, full_seconds)
         if outputs:
             result["outputs"] = outputs
         return result
@@ -241,10 +247,15 @@ def serve(rank, uuids, lanes, cap, method, pipe, stop, storage):
                 elif op == "decode":
                     outputs = {}
                     done = {}
+                    tokens = 0
+                    start = perf_counter()
                     while active and (not stop.is_set()):
                         if method == "2dsd":
                             sessions = [v for _, v in active.values()]
+                            # Count only committed output, including steps with no commits.
+                            before = sum(len(s.exec.output) for s in sessions)
                             step(engine, sessions)
+                            tokens += sum(len(s.exec.output) for s in sessions) - before
                             for r, (key, s) in list(active.items()):
                                 if s.result is not None:
                                     if capture:
@@ -275,6 +286,7 @@ def serve(rank, uuids, lanes, cap, method, pipe, stop, storage):
                                     values = proposal[r][:j] + [f[r][j]]
                                 new = clipped(values, limit - len(out), stoppers)
                                 out.extend(new)
+                                tokens += len(new)
                                 at[r] += len(new)
                                 anchor[r] = new[-1]
                                 if len(out) == limit or out[-1] in stoppers:
@@ -286,7 +298,8 @@ def serve(rank, uuids, lanes, cap, method, pipe, stop, storage):
                             stop.set()
                             break
                     torch.cuda.synchronize()
-                    pipe.send(dict(done=done, outputs=outputs))
+                    end = perf_counter()
+                    pipe.send(dict(done=done, outputs=outputs, start=start, end=end, tokens=tokens))
                 else:
                     raise ValueError(op)
     except BaseException:

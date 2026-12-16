@@ -13,7 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .data import FILES, build
-from .report import NAMES, dump, filename, read, render, validate
+from .report import NAMES, dump, filename, rates, read, render, validate
 
 CONCURRENCY = (1, 2, 4, 8, 16)
 METHODS = ("ar", "dflash2", "2dsd", "ar-dp2", "dflash2-dp2", "2dsd-dp2", "ssd", "relayloop")
@@ -286,7 +286,7 @@ def main():
                     if record(key):
                         changed = True
                         print(
-                            f"[{len(done)}/{len(cells)}] {key[0]} C={key[1]} {key[2]}  {done[key]['total_tps']:.2f} tok/s",
+                            f"[{len(done)}/{len(cells)}] {key[0]} C={key[1]} {key[2]}  {rates(done[key])}",
                             flush=True,
                         )
                 if changed:

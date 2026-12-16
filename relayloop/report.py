@@ -41,25 +41,59 @@ def validate(result, n, limit):
     if not 0 < wall < math.inf or not math.isclose(result["total_tps"], result["output"] / wall):
         raise ValueError("Invalid total throughput")
 
+    # Older runs only recorded end-to-end throughput. Keep their completed results.
+    if not {"full_tokens", "full_seconds", "decode_tps"}.intersection(result):
+        return
+    tokens = result["full_tokens"]
+    seconds = result["full_seconds"]
+    if not (0 <= tokens <= result["output"] - n and 0 <= seconds <= wall):
+        raise ValueError("Invalid full-concurrency decode counters")
+    if seconds == 0:
+        if tokens or result["decode_tps"] is not None:
+            raise ValueError("Decode throughput requires a full-concurrency interval")
+    elif not math.isclose(result["decode_tps"], tokens / seconds):
+        raise ValueError("Invalid decode throughput")
+
+
+def rates(result):
+    decode = result.get("decode_tps")
+    value = f"{decode:.2f}" if decode is not None else "N/A"
+    return f"Total {result['total_tps']:.2f} tok/s | Full-concurrency decode {value} tok/s"
+
 
 def render(out, manifest, done):
     benches = manifest["benchmarks"]
     expected = manifest["cells"]
     lines = [
-        "# RelayLoop · Total tok/s",
+        "# RelayLoop · Throughput",
         "",
-        f"{len(done)}/{len(expected)} evaluations complete. Averages give each completed benchmark equal weight.",
+        f"{len(done)}/{len(expected)} evaluations complete. Averages weight available benchmarks equally.",
         "",
     ]
 
     def row(values):
         return "| " + " | ".join(values) + " |"
 
-    lines.append(row(["C", "Method", *(LABELS[b] for b in benches), "Average"]))
-    lines.append(row(["---:", "---", *(["---:"] * (len(benches) + 1))]))
-    for m, c in dict.fromkeys((m, c) for m, c, b in expected):
-        values = [done.get((m, c, b), {}).get("total_tps") for b in benches]
-        complete = [x for x in values if x is not None]
-        values.append(mean(complete) if complete else None)
-        lines.append(row([str(c), NAMES[m], *(f"{x:.2f}" if x is not None else "—" for x in values)]))
-    atomic(out / "report.md", "\n".join(lines) + "\n")
+    groups = list(dict.fromkeys((m, c) for m, c, _ in expected))
+    for metric, label in (("total_tps", "Total tok/s"), ("decode_tps", "Full-concurrency decode tok/s")):
+        lines.extend([f"## {label}", ""])
+        lines.append(row(["C", "Method", *(LABELS[b] for b in benches), "Average"]))
+        lines.append(row(["---:", "---", *(["---:"] * (len(benches) + 1))]))
+        for m, c in groups:
+            values = []
+            measured = []
+            for b in benches:
+                result = done.get((m, c, b))
+                if result is None:
+                    values.append("—")
+                elif result.get(metric) is None:
+                    values.append("N/A")
+                else:
+                    measured.append(result[metric])
+                    values.append(f"{result[metric]:.2f}")
+            avg = f"{mean(measured):.2f}" if measured else ("N/A" if "N/A" in values else "—")
+            lines.append(row([str(c), NAMES[m], *values, avg]))
+        lines.append("")
+    if any(v.get("decode_tps") is None for v in done.values()):
+        lines.append("N/A means no full-concurrency decode interval was recorded. This includes older total-only results.")
+    atomic(out / "report.md", "\n".join(lines).rstrip() + "\n")

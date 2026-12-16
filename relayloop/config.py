@@ -31,5 +31,13 @@ def clipped(values, remaining, eos):
     return result
 
 
-def stats(total, wall):
-    return dict(output=total, total_seconds=wall, total_tps=total / wall)
+def stats(total, wall, full_tokens, full_seconds):
+    """Decode is undefined when the requested concurrency never reaches a decode step."""
+    return dict(
+        output=total,
+        total_seconds=wall,
+        total_tps=total / wall,
+        full_tokens=full_tokens,
+        full_seconds=full_seconds,
+        decode_tps=full_tokens / full_seconds if full_seconds > 0 else None,
+    )

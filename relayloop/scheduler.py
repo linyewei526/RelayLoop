@@ -1,6 +1,7 @@
 """Conditional handoff with mask-safe refills and opportunistic final-pass pruning."""
 
 from concurrent.futures import ThreadPoolExecutor
+from time import perf_counter
 
 import torch
 
@@ -92,6 +93,8 @@ class RelayLoop:
         """Race Loop 1 against final verification, only switching on an early producer."""
         e = self
         n = e.n
+        full_tokens = 0
+        full_seconds = 0.0
         allrows = tuple(range(n))
         pos = [0] * n
         last = [0] * n
@@ -122,6 +125,9 @@ class RelayLoop:
                 new_job += len(jobs)
                 if not live or (len(live) < n and new_job < len(rows)):
                     continue
+            # All live requests count, including slots rebuilding a missed lookahead.
+            start = perf_counter()
+            count = 0
             if boot:
                 stayed = False
                 s = tuple(sorted(live))
@@ -217,6 +223,7 @@ class RelayLoop:
                 rec = reqs[r]
                 commit = clipped(ids[1 : idx + 1] + [anchor], limit - len(rec["tokens"]), EOS)
                 rec["tokens"].extend(commit)
+                count += len(commit)
                 pos[r] += idx + 1
                 last[r] = anchor
                 if pred[r] == [idx, anchor]:
@@ -226,6 +233,9 @@ class RelayLoop:
             following = tuple(sorted((hits | (live - set(s))) - done))
             if done:
                 drain()
+            if len(live) == n:
+                full_seconds += perf_counter() - start
+                full_tokens += count
             s = following
             live -= done
             step += 1
@@ -234,7 +244,7 @@ class RelayLoop:
             if swap:
                 i = j
         drain()
-        return dict(requests=records)
+        return dict(requests=records, full_tokens=full_tokens, full_seconds=full_seconds)
 
 
 def stay_second(n, ix):

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .config import CAPACITY, configure, eos_ids, stats
+from .report import rates
 
 
 def cooperative(engine, rows, limit, method, c):
@@ -25,7 +26,7 @@ def cooperative(engine, rows, limit, method, c):
             0 < len(ts) <= limit and (len(ts) == limit or ts[-1] in eos) and not eos.intersection(ts[:-1])
         )
     total = sum(map(len, seqs.values()))
-    result = stats(total, seconds)
+    result = stats(total, seconds, trace["full_tokens"], trace["full_seconds"])
     if os.environ.get("RELAYLOOP_SAVE_TOKENS") == "1":
         result["outputs"] = seqs
     return result
@@ -79,7 +80,7 @@ def execute(method, c, paths, limit, samples):
                 tmp = dest.with_suffix(".tmp")
                 tmp.write_text(json.dumps(result, allow_nan=False, indent=2) + "\n")
                 tmp.replace(dest)
-                print(f"{bench}   {result['total_tps']:.2f} total tok/s", flush=True)
+                print(f"{bench}   {rates(result)}", flush=True)
         finally:
             if not joint:
                 engine.close()

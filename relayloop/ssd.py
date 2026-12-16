@@ -3,6 +3,7 @@
 import ast
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from time import perf_counter
 
 import torch
 
@@ -453,6 +454,8 @@ class Split(Transport, CardinalSplit):
 
     def bench(self, rows, limit):
         n = self.n
+        full_tokens = 0
+        full_seconds = 0.0
         allrows = set(self.all)
         records = {}
         active = {}
@@ -481,6 +484,8 @@ class Split(Transport, CardinalSplit):
                 continue
             live = set(active)
             physical = live
+            start = perf_counter()
+            count = 0
             if first:
                 with torch.cuda.device(1):
                     self.GF[self.all]()
@@ -515,6 +520,7 @@ class Split(Transport, CardinalSplit):
                     assert vals[0] == rec["tokens"][-1], (r, rec["id"], vals[0], rec["tokens"][-1])
                     committed = clipped(vals[1 : m + 1] + [token], limit - len(rec["tokens"]), EOS)
                     rec["tokens"].extend(committed)
+                    count += len(committed)
                     if len(rec["tokens"]) == limit or committed[-1] in EOS:
                         finished.append(r)
                 pos[r] += m + 1
@@ -537,11 +543,15 @@ class Split(Transport, CardinalSplit):
             # Ensure wall intervals do not leave uncharged GPU work before admissions or end.
             if finished or not active:
                 sync()
+            # live is the set at step entry, before completed requests were removed.
+            if len(live) == n:
+                full_seconds += perf_counter() - start
+                full_tokens += count
             if not active:
                 ready.clear()
                 previous_hits.clear()
                 first = True
-        return dict(requests=list(records.values()))
+        return dict(requests=list(records.values()), full_tokens=full_tokens, full_seconds=full_seconds)
 
 
 class SSD(Split):

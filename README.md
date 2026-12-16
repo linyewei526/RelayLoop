@@ -10,45 +10,44 @@ This release supports **TML-d24-varloop-research** with **three loops** and its 
 
 ## Results
 
-We measured total output tokens per second on NVIDIA A100 80 GB GPUs. Timing includes prefill, rolling refill and the final requests draining. Model loading and warm-up are excluded. Each benchmark has equal weight. The average speedup is the mean of the six per-benchmark ratios.
+### Speedup over AR (DP=2) on two A100s
 
-### Single-Concurrency Performance
+Each row shows RelayLoop’s **full-concurrency decode throughput** and **speedup over AR**. We average each metric equally across six benchmarks. Expand a row for the per-benchmark results or [open the interactive chart](https://relayloop.github.io/#fig-speedup).
 
-At C = 1, AR, DFlash2 and 2DSD use one GPU each. SSD and RelayLoop use two. RelayLoop averages **250.08 tok/s**, or **3.44×** the throughput of single-GPU AR.
-
-![Throughput and speedup at concurrency 1 across the six benchmarks](assets/single-concurrency.png)
-
-### Multi-Concurrency Performance
-
-All methods use two A100s. AR, DFlash2 and 2DSD split requests between two independent replicas (DP2). SSD and RelayLoop use both GPUs to process each request.
-
-Expand a row to see all six benchmarks. Each row shows RelayLoop’s average total throughput and speedup over AR + DP2.
+With one request, AR, DFlash2 and 2DSD use one GPU. At higher concurrency, each runs two data-parallel replicas. SSD and RelayLoop use both GPUs at every concurrency.
 
 <details>
-<summary><strong>C = 2</strong> · 397.83 tok/s · <strong>2.78×</strong></summary>
+<summary><strong>C = 1</strong> · 263.49 decode tok/s · <strong>3.58×</strong></summary>
 
-![Speedup over AR + DP2 across six benchmarks at 2 concurrent requests](assets/multi-c2.png)
+![Decode speedup over AR across six benchmarks at C = 1](assets/multi-c1.png)
 
 </details>
 
 <details>
-<summary><strong>C = 4</strong> · 607.50 tok/s · <strong>2.86×</strong></summary>
+<summary><strong>C = 2</strong> · 434.18 decode tok/s · <strong>2.95×</strong></summary>
 
-![Speedup over AR + DP2 across six benchmarks at 4 concurrent requests](assets/multi-c4.png)
+![Decode speedup over AR across six benchmarks at C = 2](assets/multi-c2.png)
 
 </details>
 
 <details>
-<summary><strong>C = 8</strong> · 886.85 tok/s · <strong>2.78×</strong></summary>
+<summary><strong>C = 4</strong> · 707.69 decode tok/s · <strong>3.11×</strong></summary>
 
-![Speedup over AR + DP2 across six benchmarks at 8 concurrent requests](assets/multi-c8.png)
+![Decode speedup over AR across six benchmarks at C = 4](assets/multi-c4.png)
+
+</details>
+
+<details>
+<summary><strong>C = 8</strong> · 1,126.14 decode tok/s · <strong>3.10×</strong></summary>
+
+![Decode speedup over AR across six benchmarks at C = 8](assets/multi-c8.png)
 
 </details>
 
 <details open>
-<summary><strong>C = 16</strong> · 1,161.87 tok/s · <strong>2.60×</strong></summary>
+<summary><strong>C = 16</strong> · 1,663.63 decode tok/s · <strong>3.05×</strong></summary>
 
-![Speedup over AR + DP2 across six benchmarks at 16 concurrent requests](assets/multi-c16.png)
+![Decode speedup over AR across six benchmarks at C = 16](assets/multi-c16.png)
 
 </details>
 
@@ -81,7 +80,7 @@ Point `--dataset-path` at a directory with the following relative paths. Only th
 | [MBPP](https://huggingface.co/datasets/google-research-datasets/mbpp) | `mbpp` | `mbpp/full/test-*.parquet` | 500 |
 | [MT-Bench](https://huggingface.co/datasets/HuggingFaceH4/mt_bench_prompts) | `mt-bench` | `mt_bench_prompts/data/train-*.parquet` | 80 |
 
-For AIME 2025 the reader expects one `problem` string per row. MT-Bench uses the first turn. The benchmark measures inference throughput using greedy decoding with a maximum of 1,024 new tokens per request and early stopping at EOS. The report shows total tok/s only. Greedy outputs can differ across batch shapes and GPU configurations. Use `--save-tokens` to inspect sequences separately.
+For AIME 2025 the reader expects one `problem` string per row. MT-Bench uses the first turn. The benchmark measures inference throughput using greedy decoding with a maximum of 1,024 new tokens per request and early stopping at EOS. Greedy outputs can differ across batch shapes and GPU configurations. Use `--save-tokens` to inspect sequences separately.
 
 ## Usage
 
@@ -128,9 +127,18 @@ bash eval.sh "${paths[@]}" --gpus 0,1 --methods ar,dflash2,2dsd,ssd,relayloop --
 bash eval.sh "${paths[@]}" --gpus 0,1 --methods ar-dp2,dflash2-dp2,2dsd-dp2,ssd,relayloop --concurrency 16
 ```
 
+### Throughput metrics
+
+One run measures both rates. The terminal, worker logs and `report.md` show both. Model loading and warm-up are excluded.
+
+- **Total tok/s** counts all generated tokens, including the first token of each request, over elapsed time from the first prefill through the last completion. This includes refills.
+- **Full-concurrency decode tok/s** counts committed decode tokens over time spent decoding with all C request slots occupied. This excludes prefill, the first token, refill time and the underfilled tail. A request rebuilding a draft still occupies its slot. DP2 counts tokens from both GPUs over their shared wall-clock interval.
+
+A dash means a result is pending. `N/A` means no full-concurrency interval was measured, for example when fewer than C prompts were provided. Resuming older total-only runs preserves their results and leaves their decode rates unavailable. Use a new output directory to measure both rates for those cells.
+
 ### Full sweep and resume
 
-The default sweep covers all six benchmarks and C = 1, 2, 4, 8, 16. It skips DP2 at C = 1, for **222 valid combinations**. Each completed combination updates `report.md` with total tok/s. If interrupted, resume from the run directory to skip completed combinations. An unfinished combination starts again at its first prompt.
+The default sweep covers all six benchmarks and C = 1, 2, 4, 8, 16. It skips DP2 at C = 1, for **222 valid combinations**. Each completed combination updates both throughput tables in `report.md`. If interrupted, resume from the run directory to skip completed combinations. An unfinished combination starts again at its first prompt.
 
 ```bash
 bash eval.sh "${paths[@]}" --gpus 0,1 --output-dir runs/full
