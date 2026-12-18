@@ -145,7 +145,7 @@ The first run compiles kernels and captures CUDA Graphs automatically. Runs with
 ```bibtex
 @misc{relayloop2026,
   title  = {RelayLoop: Relaying the Loop Across GPUs for Speculative Decoding of Looped Transformers},
-  author = {Wei, Linye and Liang, Yihao},
+  author = {Wei, Linye and Liang, Yihao and Li, Meng},
   year   = {2026},
   url    = {https://relayloop.github.io/}
 }
