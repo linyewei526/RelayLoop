@@ -18,6 +18,8 @@ def configure():
 
 
 def eos_ids():
+    if R == 4:
+        return {2, 11}
     value = json.loads((TARGET / "generation_config.json").read_text())["eos_token_id"]
     return {value} if isinstance(value, int) else set(value)
 
@@ -41,3 +43,7 @@ def stats(total, wall, full_tokens, full_seconds):
         full_seconds=full_seconds,
         decode_tps=full_tokens / full_seconds if full_seconds > 0 else None,
     )
+
+
+CONFIG = os.getenv("RELAYLOOP_CONFIG", "varloop-3-1")
+R, S = map(int, CONFIG.split("-")[1:])

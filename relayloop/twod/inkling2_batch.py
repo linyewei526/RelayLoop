@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 """Batched tree runner of Inkling 2 for the 2DSD executor.
 
 Computes what ``Inkling2TreeRunner`` (the reference path) computes, with every
@@ -654,7 +654,9 @@ class Inkling2BatchRunner(Inkling2TreeRunner):
         store.tv[plane, rows.slot] = p.store(rms(values, c.rms_norm_eps))
         out = self._attention(rows, plane, layer, query, rel_states, gate, sink)
         attn = p.store(p.store(out).view(count, -1) @ weight(layer, "attn.wo_ud.weight").T)
-        attn = self._conv(rows, plane, layer, "attn", attn, weight(layer, "attn_sconv.weight").squeeze(1))
+        attn = self._conv(
+            rows, plane, layer, "attn", attn, weight(layer, "attn_sconv.weight").squeeze(1)
+        )
         if layer % c.n_layers_per_attn_res_block == 0:
             blocks, last = [*blocks, partial], attn
         else:

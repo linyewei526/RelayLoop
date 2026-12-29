@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 from dataclasses import dataclass
 
 import torch
@@ -84,11 +84,17 @@ class _DFlash2:
         return self._conv(x, kernels, self.convs[layer][part][0][1], slots, 1)
 
     def _conv(self, x, kernels, base, slots, side):
+        if self.native:
+            from .looped_dflash_ops import grouped_conv
+
+            return grouped_conv(x, kernels, base, slots, side, self.group)
         rows = x.shape[0]
         grouped = x.view(rows, -1, self.group)
         delta = kernels.view(rows, 2, self.taps, -1)[:, side]
         out = torch.zeros_like(grouped)
-        for tap in range(self.taps):  # speculators' grouped_dynamic_conv, with the blocks' own boundaries
+        for tap in range(
+            self.taps
+        ):  # speculators' grouped_dynamic_conv, with the blocks' own boundaries
             shifted = torch.cat((grouped.new_zeros(tap, *grouped.shape[1:]), grouped))[:rows]
             coefficient = base[tap].view(1, -1, self.group) + delta[:, tap, :, None]
             out = out + shifted * coefficient * (slots >= tap).view(-1, 1, 1)
@@ -106,6 +112,10 @@ class _DFlash2:
         token is its candidate with the best logit plus transition score from the token before it, which is
         ``heads`` [B] for the first slot. Returns the tokens [B, S] and, with ``scores``, every slot's
         corrected candidate logits [B, S, K]."""
+        if self.native and not scores:
+            from .looped_dflash_ops import candidate_walk
+
+            return candidate_walk(values, ids, projected, self.predecessor, self.successor, heads), None
         previous, tokens, corrected = heads, [], []
         for slot in range(ids.shape[1]):
             context = self.predecessor[previous].float() * projected[:, slot]
@@ -127,7 +137,7 @@ class ContextDFlashAdapter(LoopedDFlashAdapter):
             self.hidden_size,
             self.device,
             self.dtype,
-            False,
+            self.native,
         )
         self.readout, self.lm_head = self.lm_head, _states
 
@@ -136,6 +146,12 @@ class ContextDFlashAdapter(LoopedDFlashAdapter):
         norm of the sum with ``weight`` (of the next sublayer's input, or of the output). One kernel natively,
         with the arithmetic of the separate ones."""
         two = self.dflash2
+        if two.native:
+            from .looped_dflash_ops import grouped_conv_add_rms_norm
+
+            return grouped_conv_add_rms_norm(
+                update, kernels, two.convs[layer][part][0][1], slots, two.group, hidden, weight, self.eps
+            )
         hidden = hidden + two.finish(layer, part, update, kernels, slots)
         return hidden, self._rms(hidden, weight)
 

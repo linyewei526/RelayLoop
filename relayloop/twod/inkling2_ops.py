@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
 """Row-wise Triton kernels of Inkling 2's small steps, for the static tree runner.
 
@@ -1108,7 +1108,9 @@ def route_rows(
     fp32 partials `(P, T, E)` of a chunked product: a logit is their ordered sum."""
     parts = logits.shape[0] if logits.dim() == 3 else 1
     tokens, experts = logits.shape[-2:]
-    assert logits.is_contiguous() and bias.is_contiguous() and logits.dtype == bias.dtype == torch.float32
+    assert (
+        logits.is_contiguous() and bias.is_contiguous() and logits.dtype == bias.dtype == torch.float32
+    )
     assert padding is None or (
         padding.dtype == torch.bool and padding.shape == (tokens,) and padding.is_contiguous()
     )

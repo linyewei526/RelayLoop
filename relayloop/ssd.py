@@ -1,14 +1,13 @@
-"""Two-GPU SSD. The validator runs all three passes, sending Loop 1 back for pre-verification."""
+"""Two-GPU SSD. The validator runs all passes, sending early states back for pre-verification."""
 
 import ast
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
-from time import perf_counter
 
 import torch
 
 from .attention import CacheEngine
-from .config import DRAFT, TARGET, clipped, eos_ids
+from .config import DRAFT, TARGET, R, S
 from .draft import DFlash2, FastContextMulti, FastDrafterMulti, Features
 from .graphs import Stage as Graph
 from .model import load_raw
@@ -69,7 +68,9 @@ class LoopSplitMulti:
             self.ctx = FastContextMulti(drB, max_len, n)
             self.gd = FastDrafterMulti(drB, self.ctx, S=k)
         mk = (
-            lambda z, core: ({l: z(k, H) for l in self.fx.pre} | {(l, 1): z(k, H) for l in self.fx.core})
+            lambda z, core: (
+                {l: z(k, H) for l in self.fx.pre} | {(l, 1): z(k, H) for l in self.fx.core}
+            )
             if core
             else {l: z(k, H) for l in self.fx.pre}
         )
@@ -94,12 +95,13 @@ class LoopSplitMulti:
         drafts = gd.run()
         ar_k = torch.arange(k, device=drafts.device)
         items = [
-            (torch.cat([gd.bonus[r].view(1), drafts[r, : k - 1]]), gd.p[r] + ar_k, False, r) for r in rs
+            (torch.cat([gd.bonus[r].view(1), drafts[r, : k - 1]]), gd.p[r] + ar_k, False, r)
+            for r in rs
         ]
         self._blocks_B(items, list(rs))
 
     # SSD launches this verification group after rebuilding missed lookaheads.
-    # GPU A already sent Loop 1 to GPU B, which can now pre-verify and draft.
+    # The single-pass handoff can read full batches directly from the side buffers.
     def _gA_sub(self, S):
         e, R, k = self.eA, self.R, self.k
         sts = [state1(self.A[r], dict(self.preTapA[r]), r) for r in S]
@@ -116,7 +118,6 @@ class LoopSplitMulti:
 
     def _gB_step(self, S):
         e, k, n, gd = self.eB, self.k, self.n, self.gd
-        [r for r in range(n) if r not in S]
         gd.span_n.zero_()  # M: fresh blocks (bonus / p set by the host)
         if S:
             stX = [state1(self.B[r], dict(self.tapX[r]), r) for r in S]
@@ -130,7 +131,9 @@ class LoopSplitMulti:
                 self.pred[r, 0].copy_(jr)
                 self.pred[r, 1].copy_(anchor)
                 gd.span_feats[r, :k].copy_(
-                    self.fx.gather(stX[i], {l: _sl(x, i, k) for l, x in cf.items()}, _sl(hn, i, k), d=1)
+                    self.fx.gather(
+                        stX[i], {l: _sl(x, i, k) for l, x in cf.items()}, _sl(hn, i, k), d=1
+                    )
                 )
                 gd.span_n[r].copy_(jr + 1)
                 gd.bonus[r].copy_(anchor)
@@ -193,11 +196,17 @@ class CardinalSplit(LoopSplitMulti):
         self.width_graphs = {}
         self.index_values = {}
         self.launches = {}
+        for bank, taps in ((self.bank_b, self.tapX), (self.bank_y, self.tapY)):
+            for l in self.fx.core:
+                for table in [bank.tap, *taps]:
+                    table[l, S] = table.pop((l, 1))
 
     def verify(self, ix):
         e = self.eA
         st, ids = self.bank_a.unpack(ix, self.k)
-        for _ in range(self.R - 1):
+        for x in st:
+            x["pas"] = S
+        for _ in range(self.R - S):
             st = e.core_multi(st, feat_layers=self.fx.core)
         hidden, logits, features = e.coda_multi(st, True, feat_layers=self.fx.coda)
         self.fin.index_copy_(0, ix, logits.argmax(-1).view(len(ix), self.k))
@@ -216,6 +225,8 @@ class CardinalSplit(LoopSplitMulti):
         k = self.k
         gd.span_n.zero_()
         states, ids = self.bank_b.unpack(ix, k)
+        for x in states:
+            x["pas"] = S
         h, logits, cf = e.coda_multi(states, True, feat_layers=self.fx.coda)
         answers = logits.argmax(-1).view(len(ix), k)
         cuts = (ids[:, 1:] == answers[:, :-1]).long().cumprod(1).sum(1)
@@ -224,7 +235,7 @@ class CardinalSplit(LoopSplitMulti):
         features = []
         for i, state in enumerate(states):
             sl = slice(i * k, (i + 1) * k)
-            features.append(self.fx.gather(state, {l: x[sl] for l, x in cf.items()}, h[sl], d=1))
+            features.append(self.fx.gather(state, {l: x[sl] for l, x in cf.items()}, h[sl], d=S))
         gd.span_feats[:, :k].index_copy_(0, ix, torch.stack(features))
         gd.span_n.index_copy_(0, ix, cuts + 1)
         gd.bonus.index_copy_(0, ix, anchors)
@@ -243,6 +254,15 @@ class CardinalSplit(LoopSplitMulti):
             return super()._graph(name, fn, dev)
         members = ast.literal_eval(name[len(key) :])
         w = len(members)
+        if w == self.n and S > 1 and key in ("Asub", "Bstep"):
+            # The direct full-batch kernels above assume a Loop 1 handoff.
+            # A deeper handoff uses the same depth-aware kernels as partial batches,
+            # with constant indices to avoid a host copy on each replay.
+            ix = torch.arange(w, device=f"cuda:{dev}")
+            if key == "Asub":
+                return super()._graph(name, lambda: self.verify(ix), dev)
+            mask = torch.ones(w, device=f"cuda:{dev}", dtype=torch.bool)
+            return super()._graph(name, lambda: self.look(ix, mask), dev)
         if w in (0, self.n):
             return super()._graph(name, fn, dev)
         if name in self.launches:
@@ -317,7 +337,9 @@ class Lookup:
 
 
 def member_masks(lanes):
-    return Lookup(lambda s: torch.tensor([r in s for r in lanes], device="cuda:1", dtype=torch.bool))
+    return Lookup(
+        lambda s: torch.tensor([r in s for r in lanes], device="cuda:1", dtype=torch.bool)
+    )
 
 
 def lazy_graphs(engine):
@@ -346,10 +368,6 @@ def lazy_graphs(engine):
     return group("Asub", 0, engine.GA), group("fresh", 1, engine.GF), group("Bstep", 1, engine.GB)
 
 
-EOS = eos_ids()
-"""Rolling R=3,s=1. Host decisions use only final target tokens and cut/anchor equality."""
-
-
 def sync():
     for device in (0, 1):
         torch.cuda.synchronize(device)
@@ -360,7 +378,7 @@ def build(c, cap):
     for d in (0, 1):
         dev = f"cuda:{d}"
         with torch.cuda.device(d):
-            cfg, w = load_raw(str(TARGET), device=dev, experts="marlin", passes=3)
+            cfg, w = load_raw(str(TARGET), device=dev, experts="marlin", passes=R)
             engines.append(CacheEngine(cfg, w, device=dev, max_len=cap))
     with torch.cuda.device(1):
         dr = DFlash2(str(DRAFT), device="cuda:1")
@@ -397,7 +415,9 @@ class Split(Transport, CardinalSplit):
             self.hit_masks = member_masks(self.all)
             self.commit_graph = self._graph(
                 "promote",
-                lambda: promote(self.eB, self.bank_y.side["pos"], self.hits_mask, self.prefix_visits()),
+                lambda: promote(
+                    self.eB, self.bank_y.side["pos"], self.hits_mask, self.prefix_visits()
+                ),
                 1,
             )
         self.GA, self.GF, self.GB = lazy_graphs(self)
@@ -417,7 +437,7 @@ class Split(Transport, CardinalSplit):
                 rows = []
                 for r, job in items:
                     inp = torch.tensor(job["ids"], device=eng.dev)
-                    anchor, chunks = forward(eng, self.fx, inp, r, 1)
+                    anchor, chunks = forward(eng, self.fx, inp, r, S)
                     rows.append((r, len(inp), int(anchor), chunks))
                 torch.cuda.synchronize(d)
                 return rows
@@ -429,7 +449,7 @@ class Split(Transport, CardinalSplit):
                 c = self.cA
                 cut = self.prefix_visits()
                 if d == 0:
-                    visits = list(range(cut)) + [c.coda_visit(l, 1) for l in range(c.ce, c.L)]
+                    visits = list(range(cut)) + [c.coda_visit(l, S) for l in range(c.ce, c.L)]
                     migrate(self.eA, self.eB, visits, r, r, p, True)
                 else:
                     visits = list(range(cut, c.cs + self.R * c.ncore)) + [
@@ -451,107 +471,6 @@ class Split(Transport, CardinalSplit):
                 out[r] = (p, anchor)
         sync()
         return out, [len(z) for z in assignments]
-
-    def bench(self, rows, limit):
-        n = self.n
-        full_tokens = 0
-        full_seconds = 0.0
-        allrows = set(self.all)
-        records = {}
-        active = {}
-        pos = {}
-        last = {}
-        next_job = 0
-        ready = set()
-        previous_hits = set()
-        first = True
-        while active or next_job < len(rows):
-            free = sorted(allrows - set(active))
-            additions = list(zip(free, rows[next_job:]))
-            if additions:
-                # Prior tick is drained and charged before any prefill work starts.
-                installed, homes = self.admit(additions)
-                for r, job in additions:
-                    pos[r], last[r] = installed[r]
-                    rec = dict(id=job["id"], tokens=[last[r]])
-                    records[job["id"]] = rec
-                    if last[r] not in EOS and limit > 1:
-                        active[r] = rec
-                    ready.discard(r)
-                    previous_hits.discard(r)
-                next_job += len(additions)
-            if not active or (len(active) < n and next_job < len(rows)):
-                continue
-            live = set(active)
-            physical = live
-            start = perf_counter()
-            count = 0
-            if first:
-                with torch.cuda.device(1):
-                    self.GF[self.all]()
-                ready = set(physical)
-                previous_hits = set()
-                first = False
-            s = tuple(sorted(ready & physical))
-            fresh = tuple(sorted(physical - set(s)))
-            if fresh:
-                with torch.cuda.device(1):
-                    self.Gctx()
-                    self.commit(previous_hits)
-                    self.GF[fresh]()
-            s = tuple(sorted(physical))
-            self._ship_sub(s, self.GA.get(s))
-            with torch.cuda.device(1):
-                if not fresh:
-                    self.Gctx()
-                    self.commit(previous_hits)
-                self.GB[s]()
-            final, ids, pred = self.read_verdict(s)
-            hits = set()
-            finished = []
-            for r in s:
-                vals = ids[r]
-                f = final[r]
-                m = next((j for j in range(self.k - 1) if vals[j + 1] != f[j]), self.k - 1)
-                token = f[m]
-                hit = pred[r] == [m, token]
-                if r in active:
-                    rec = active[r]
-                    assert vals[0] == rec["tokens"][-1], (r, rec["id"], vals[0], rec["tokens"][-1])
-                    committed = clipped(vals[1 : m + 1] + [token], limit - len(rec["tokens"]), EOS)
-                    rec["tokens"].extend(committed)
-                    count += len(committed)
-                    if len(rec["tokens"]) == limit or committed[-1] in EOS:
-                        finished.append(r)
-                pos[r] += m + 1
-                last[r] = token
-                if hit:
-                    hits.add(r)
-                else:
-                    self.gd.p[r].fill_(pos[r])
-                    self.gd.bonus[r].fill_(last[r])
-            with torch.cuda.device(1):
-                self.featR_B.copy_(self.featR_A, non_blocking=True)
-                for r in s:
-                    self.ctx_pos[r].copy_(self.B[r].pos)
-            # Never allow an old owner's deferred commit to overwrite a newly admitted prefix.
-            for r in finished:
-                del active[r]
-            keep = set(active)
-            ready = hits & keep
-            previous_hits = hits & keep
-            # Ensure wall intervals do not leave uncharged GPU work before admissions or end.
-            if finished or not active:
-                sync()
-            # live is the set at step entry, before completed requests were removed.
-            if len(live) == n:
-                full_seconds += perf_counter() - start
-                full_tokens += count
-            if not active:
-                ready.clear()
-                previous_hits.clear()
-                first = True
-        return dict(requests=list(records.values()), full_tokens=full_tokens, full_seconds=full_seconds)
 
 
 class SSD(Split):
@@ -603,7 +522,8 @@ class SSD(Split):
         states, _ = bank.unpack(ix, self.k)
         for s in states:
             s.update(h=s["pre_h"], blocks=list(s["pre_blocks"]), pas=0, shadow=False)
-        states = self.eA.core_multi(states, feat_layers=self.fx.core)
+        for _ in range(S):
+            states = self.eA.core_multi(states, feat_layers=self.fx.core)
         for name, values in (
             ("h1", [s["h"] for s in states]),
             ("b1", [s["blocks"][1] for s in states]),
@@ -611,7 +531,7 @@ class SSD(Split):
         ):
             bank.side[name].index_copy_(0, ix, torch.stack(values))
         for l in self.fx.core:
-            self.out_core[l].index_copy_(0, ix, torch.stack([s["feat"][l, 1] for s in states]))
+            self.out_core[l].index_copy_(0, ix, torch.stack([s["feat"][l, S] for s in states]))
 
     def _ship_sub(self, ready, graph):
         if not ready:
@@ -631,7 +551,7 @@ class SSD(Split):
             for k in ("h1", "b1", "b2"):
                 self.bank_b.side[k].copy_(self.bank_a.side[k], non_blocking=True)
             for l in self.fx.core:
-                self.bank_b.tap[l, 1].copy_(self.out_core[l], non_blocking=True)
+                self.bank_b.tap[l, S].copy_(self.out_core[l], non_blocking=True)
         with torch.cuda.device(0):
             graph()
             self.host_verdict[0].copy_(self.fin, non_blocking=True)

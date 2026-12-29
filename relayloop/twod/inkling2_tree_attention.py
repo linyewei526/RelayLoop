@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 """Triton kernel of the Inkling 2 static runner's attention.
 
 ``tree_attention(query, rel, gate, sink, prefix_k, prefix_v, tree_k, tree_v,
@@ -136,9 +136,9 @@ def _tree_attention(
         seen = (at >= low) & (at <= position)
         visible = seen & (at < length)
         source = tl.where(at < cut, low_plane, plane)
-        offsets = ((source * prefix_len + (at - origin)) * KV_HEADS + kv_head)[:, None] * HEAD_DIM + dims[
-            None, :
-        ]
+        offsets = ((source * prefix_len + (at - origin)) * KV_HEADS + kv_head)[
+            :, None
+        ] * HEAD_DIM + dims[None, :]
         k = tl.load(prefix_k + offsets, mask=visible[:, None], other=0)
         v = tl.load(prefix_v + offsets, mask=visible[:, None], other=0)
         if tile * TILE + TILE > length:  # the tile reaches the tree
@@ -296,9 +296,9 @@ def _tree_attention_packed(
                     theirs = tl.max(mine.to(tl.int32), 0) > 0
                     visible = theirs & (at < length)
                     r_source = tl.where(at < tl.load(cuts + r), tl.load(low_planes + r), r_plane)
-                    offsets = ((r_source * prefix_len + (at - origin).to(tl.int64)) * KV_HEADS + kv_head)[
-                        :, None
-                    ] * HEAD_DIM + dims[None, :]
+                    offsets = (
+                        (r_source * prefix_len + (at - origin).to(tl.int64)) * KV_HEADS + kv_head
+                    )[:, None] * HEAD_DIM + dims[None, :]
                     k = tl.load(prefix_k + offsets, mask=visible[:, None], other=0)
                     v = tl.load(prefix_v + offsets, mask=visible[:, None], other=0)
                     entry = at - length

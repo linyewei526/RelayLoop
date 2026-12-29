@@ -57,7 +57,9 @@ class DFlash2:
             dc["selector_top_k"],
             dc["final_logit_softcapping"],
         )
-        self.after_correction = dc.get("selector_softcap_mode", "before_correction") == "after_correction"
+        self.after_correction = (
+            dc.get("selector_softcap_mode", "before_correction") == "after_correction"
+        )
         self.window = (
             cfg.get("sliding_window") if cfg.get("use_sliding_window", True) else None
         ) or 10**9
@@ -122,7 +124,7 @@ class Features:
             self.coda = ()
             self.final = True
             # at an earlier depth d (in-flight block), substitute each tap with its pass-min(k, d) counterpart and the
-            # final hidden with the depth-d readout's (sd_trace.py's "p1"/"p2" variants)
+            # final hidden with the depth-d readout's
             self.spec = lambda d: (
                 [x if x[0] != "core" else ("core", x[1], min(x[2], d)) for x in spec] + [("final",)]
             )

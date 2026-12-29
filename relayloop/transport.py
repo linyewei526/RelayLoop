@@ -140,7 +140,9 @@ class Wire:
                     getattr(node.e, n).stride(1) for n in ("K", "V", "kpre", "vpre", "apre", "mpre")
                 )
                 buf = {
-                    "cache": torch.empty((node.n, count, 8, dims), device=node.dev, dtype=torch.bfloat16),
+                    "cache": torch.empty(
+                        (node.n, count, 8, dims), device=node.dev, dtype=torch.bfloat16
+                    ),
                     "pos": node.mine.pos.clone(),
                     "mask": node.mask.clone(),
                 }

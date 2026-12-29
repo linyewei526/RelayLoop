@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 """Triton kernels of Inkling 2's gated relative-bias attention.
 
 ``sequence_attention(query, rel, keys, values, gate, sink, ...) -> out`` is the
@@ -121,7 +121,9 @@ def _sequence_attention(
     for tile in range(lowest // TILE, last // TILE + 1):
         at = tile * TILE + column
         inside = (at >= first_key) & (at < first_key + num_keys)
-        offsets = ((at - first_key) * KV_HEADS + kv_head)[:, None].to(tl.int64) * HEAD_DIM + dims[None, :]
+        offsets = ((at - first_key) * KV_HEADS + kv_head)[:, None].to(tl.int64) * HEAD_DIM + dims[
+            None, :
+        ]
         k = tl.load(keys + offsets, mask=inside[:, None], other=0)
         v = tl.load(values + offsets, mask=inside[:, None], other=0)
         distance = position[:, None] - at[None, :]

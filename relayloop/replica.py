@@ -1,9 +1,7 @@
-"""State and captured graph stages for either GPU role."""
-
 import torch
 
 from .attention import CacheEngine
-from .config import DRAFT, TARGET
+from .config import DRAFT, TARGET, R, S
 from .draft import DFlash2, FastContextMulti, FastDrafterMulti, Features
 from .graphs import Stage as Graph
 from .model import load_raw
@@ -28,11 +26,11 @@ class Block:
         n = self.node
         vals = self.fp.index_select(1, ix)
         pos = self.pos.index_select(0, ix)
-        later = vals[2:5] if depth == 1 else self.second.index_select(1, ix)
+        later = vals[2:5] if depth == S else self.second.index_select(1, ix)
         states = []
         for i in range(len(ix)):
             pre = {l: vals[5 + j, i] for j, l in enumerate(n.fx.pre)}
-            pre.update({(l, 1): vals[5 + len(n.fx.pre) + j, i] for j, l in enumerate(n.fx.core)})
+            pre.update({(l, S): vals[5 + len(n.fx.pre) + j, i] for j, l in enumerate(n.fx.core)})
             states.append(
                 dict(
                     req=ix[i],
@@ -55,7 +53,7 @@ class Block:
         for r, s in enumerate(states):
             tensors = [s["pre_h"], s["pre_blocks"][0], s["h"], s["blocks"][1], s["blocks"][2]]
             tensors += [s["feat"][key] for key in self.node.fx.pre]
-            tensors += [s["feat"][key, 1] for key in self.node.fx.core]
+            tensors += [s["feat"][key, S] for key in self.node.fx.core]
             for j, x in enumerate(tensors):
                 self.fp[j, r].copy_(x)
 
@@ -63,7 +61,8 @@ class Block:
 class Node:
     def __init__(self, dev, n, cap):
         self.dev, self.n = dev, n
-        c, w = load_raw(str(TARGET), device=f"cuda:{dev}", experts="marlin", passes=3)
+
+        c, w = load_raw(str(TARGET), device=f"cuda:{dev}", experts="marlin", passes=R)
         self.e = CacheEngine(c, w, device=f"cuda:{dev}", max_len=cap)
         self.e.nreq = n
         self.e.shadow = True
@@ -74,6 +73,7 @@ class Node:
         dr.embed = self.e.embed
         self.ctx = FastContextMulti(dr, cap, n)
         self.gd = FastDrafterMulti(dr, self.ctx, S=8)
+
         self.mine = Block(self)
         self.peer = Block(self)
         self.all = torch.arange(n, device=dev)
@@ -107,7 +107,7 @@ class Node:
 
     def shallow(self, ix):
         self.gd.span_n.zero_()
-        states = self.peer.states(ix, 1, False)
+        states = self.peer.states(ix, S, False)
         hidden, logits, feat = self.e.coda_multi(states, True, feat_layers=self.fx.coda)
         out = logits.argmax(-1).view(len(ix), 8)
         ids = self.peer.ids.index_select(0, ix)
@@ -117,7 +117,7 @@ class Node:
         values = []
         for i, st in enumerate(states):
             sl = slice(8 * i, 8 * i + 8)
-            values.append(self.fx.gather(st, {l: x[sl] for l, x in feat.items()}, hidden[sl], d=1))
+            values.append(self.fx.gather(st, {l: x[sl] for l, x in feat.items()}, hidden[sl], d=S))
         self.gd.span_feats.index_copy_(0, ix, torch.stack(values))
         self.gd.span_n.index_copy_(0, ix, cuts + 1)
         self.gd.bonus.index_copy_(0, ix, anchors)
@@ -132,23 +132,26 @@ class Node:
         states = self.e.prelude_multi(
             [(ids[r], pos[r], True, r) for r in range(self.n)], feat_layers=self.fx.pre
         )
-        states = self.e.core_multi(states, feat_layers=self.fx.core)
+        for _ in range(S):
+            states = self.e.core_multi(states, feat_layers=self.fx.core)
         self.mine.first(states, ids, pos)
 
     def second(self):
-        out = self.e.core_multi(self.mine.states(self.all, 1, True))
+        out = self.e.core_multi(self.mine.states(self.all, S, True))
         for r, st in enumerate(out):
             for j, val in enumerate((st["h"], st["blocks"][1], st["blocks"][2])):
                 self.mine.second[j, r].copy_(val)
 
     def final(self, ix):
-        states = self.e.core_multi(self.mine.states(ix, 2, False), feat_layers=self.fx.core)
+        states = self.mine.states(ix, S + 1, False)
+        for _ in range(S + 1, R):
+            states = self.e.core_multi(states, feat_layers=self.fx.core)
         h, logits, cf = self.e.coda_multi(states, True, feat_layers=self.fx.coda)
         self.fin.index_copy_(0, ix, logits.argmax(-1).view(len(ix), 8))
         values = []
         for i, st in enumerate(states):
             sl = slice(i * 8, (i + 1) * 8)
-            values.append(self.fx.gather(st, {l: x[sl] for l, x in cf.items()}, h[sl], d=3))
+            values.append(self.fx.gather(st, {l: x[sl] for l, x in cf.items()}, h[sl], d=R))
         self.feat.index_copy_(0, ix, torch.stack(values))
 
     def prepare(self):
@@ -157,7 +160,12 @@ class Node:
             ("draft", self.draft),
             ("first", self.first),
             ("second", self.second),
-            ("promote", lambda: promote(self.e, self.mine.pos, self.mask, self.e.c.ce + self.e.c.ncore)),
+            (
+                "promote",
+                lambda: promote(
+                    self.e, self.mine.pos, self.mask, self.e.c.cs + (S + 1) * self.e.c.ncore
+                ),
+            ),
             ("context", lambda: self.write_context(self.feat, self.mine.pos, self.mask)),
         ]:
             self.graphs[key] = Graph(fn)

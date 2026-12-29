@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 """Inkling2 checkpoint loader with exact expert dequantization.
 
 Reads a released looped Inkling2 checkpoint (``config.json``,
@@ -242,7 +242,9 @@ class Inkling2Config:
             or any(type(loop[key]) is not int for key in _LOOP_INT_KEYS)
             or type(loop["is_varloop"]) is not bool
         ):
-            raise ValueError(f"loop_config needs integer {list(_LOOP_INT_KEYS)} and a boolean is_varloop")
+            raise ValueError(
+                f"loop_config needs integer {list(_LOOP_INT_KEYS)} and a boolean is_varloop"
+            )
         unsupported = {
             "n_shared_experts": 0,
             "use_gate_bias": True,
@@ -566,7 +568,8 @@ def _expert_formats(directory: Path, num_layers: int) -> dict[int, QuantFormat]:
             if compute == "mxfp8":
                 mxfp8.update(group["tensors"])
     return {
-        layer: "mxfp8" if expert_prefix(layer, "w13") in mxfp8 else "nvfp4" for layer in range(num_layers)
+        layer: "mxfp8" if expert_prefix(layer, "w13") in mxfp8 else "nvfp4"
+        for layer in range(num_layers)
     }
 
 

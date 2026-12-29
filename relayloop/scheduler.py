@@ -1,17 +1,14 @@
 """Conditional handoff with mask-safe refills and opportunistic final-pass pruning."""
 
 from concurrent.futures import ThreadPoolExecutor
-from time import perf_counter
 
 import torch
 
-from .config import clipped, eos_ids
+from .config import R, S
 from .graphs import Stage
 from .prefill import forward, migrate
 from .replica import Node
 from .transport import Wire, move, promote
-
-EOS = eos_ids()
 
 
 def drain():
@@ -33,11 +30,12 @@ class RelayLoop:
         for d in (0, 1):
             node, peer = self.nodes[d], self.nodes[1 - d]
             c = node.e.c
+            cut = c.cs + S * c.ncore
             ranges = {
-                "one": (0, c.ce),
-                "two": (c.ce, c.ncore),
-                "shallow": (c.coda_visit(c.ce, 1), c.L - c.ce),
-                "deep": (c.ce + c.ncore, c.ncore + c.L - c.ce),
+                "one": (0, cut),
+                "two": (cut, c.ncore),
+                "shallow": (c.coda_visit(c.ce, S), c.L - c.ce),
+                "deep": (cut + c.ncore, (R - S - 1) * c.ncore + c.L - c.ce),
             }
             self.wires.append({key: Wire(node, peer, key, *span) for key, span in ranges.items()})
         drain()
@@ -50,7 +48,7 @@ class RelayLoop:
                 out = []
                 for r, row in group:
                     ids = torch.tensor(row["ids"], device=d)
-                    anchor, chunks = forward(home.e, home.fx, ids, r, 1)
+                    anchor, chunks = forward(home.e, home.fx, ids, r, S)
                     out.append((r, len(ids), int(anchor), chunks))
                 torch.cuda.synchronize(d)
                 return out
@@ -65,7 +63,7 @@ class RelayLoop:
         for d, items in prepared:
             home, peer = self.nodes[d], self.nodes[1 - d]
             c = home.e.c
-            visits = list(range(len(c.visits()))) + [c.coda_visit(l, 1) for l in range(c.ce, c.L)]
+            visits = list(range(len(c.visits()))) + [c.coda_visit(l, S) for l in range(c.ce, c.L)]
             for r, length, anchor, chunks in items:
                 migrate(home.e, peer.e, visits, r, r, length, True)
                 for node in self.nodes:
@@ -89,167 +87,10 @@ class RelayLoop:
                 with torch.cuda.device(wire.dst.dev):
                     wire.recv["mask"][slots] = False
 
-    def bench(self, rows, limit):
-        """Race Loop 1 against final verification, only switching on an early producer."""
-        e = self
-        n = e.n
-        full_tokens = 0
-        full_seconds = 0.0
-        allrows = tuple(range(n))
-        pos = [0] * n
-        last = [0] * n
-        records = []
-        reqs = {}
-        live = set()
-        s = ()
-        step = 0
-        new_job = 0
-        boot = True
-        i = 0
-        stayed = False
-
-        while live or new_job < len(rows):
-            jobs = list(zip(sorted(set(allrows) - live), rows[new_job:]))
-            if jobs:
-                slots = [r for r, _ in jobs]
-                if step:
-                    e.invalidate_old_owners(slots)
-                anchors, homes = e.admit(jobs)
-                for r, row in jobs:
-                    last[r] = anchors[r]
-                    pos[r] = len(row["ids"])
-                    rec = dict(id=row["id"], tokens=[last[r]])
-                    records.append(rec)
-                    reqs[r] = rec
-                live.update(r for r in slots if last[r] not in EOS and limit > 1)
-                new_job += len(jobs)
-                if not live or (len(live) < n and new_job < len(rows)):
-                    continue
-            # All live requests count, including slots rebuilding a missed lookahead.
-            start = perf_counter()
-            count = 0
-            if boot:
-                stayed = False
-                s = tuple(sorted(live))
-                first = e.nodes[i]
-                with torch.cuda.device(i):
-                    first.gd.p.copy_(torch.tensor(pos))
-                    first.gd.bonus.copy_(torch.tensor(last))
-                    first.gd.span_n.zero_()
-                    first.graphs["draft"]()
-                    first.graphs["first"]()
-                    e.wires[i]["one"].publish(first.ones)
-                    first.graphs["second"]()
-                    e.wires[i]["two"].publish(first.ones)
-            j = 1 - i
-            f, d = e.nodes[i], e.nodes[j]
-            wf, wd = e.wires[i], e.wires[j]
-
-            # A retained validator will publish into THE SAME directional deep packet.
-            # Register the previous packet's consumption first; never wait for this tick's verdict.
-            if stayed:
-                with torch.cuda.device(j):
-                    d.valid.fill_(8)
-                    wf["deep"].install()
-            with torch.cuda.device(i):
-                f.select(s)
-                f.valid.fill_(8)
-                if not boot:
-                    wf["deep"].protect_source()
-                    if stayed:
-                        # First pass is coming from d. Also mirror its prior shallow state for a later swap.
-                        wf["two"].protect_source()
-                        wf["one"].protect_source()
-                        install_new(f, wd["one"])
-                        if s:
-                            f.graphs["narrow", len(s)]()
-                            wf["two"].publish(f.static[s][1])
-                        wd["shallow"].install()
-                    else:
-                        wd["deep"].install()
-                f.entry.record()
-            with torch.cuda.device(j):
-                d.select(s)
-                wd["shallow"].protect_source()
-
-                if stayed:
-                    wd["one"].protect_source()
-                    d.keep()
-                else:
-                    if not boot:
-                        wf["shallow"].install()
-                    wf["one"].install()
-
-                d.cpu[0] = pos
-                d.cpu[1] = last
-                d.gd.p.copy_(d.host_args[0], non_blocking=True)
-                d.gd.bonus.copy_(d.host_args[1], non_blocking=True)
-                if s:
-                    d.graphs["shallow", len(s)]()
-                else:
-                    d.gd.span_n.zero_()
-                d.read_pred()
-                wd["shallow"].publish(d.static[s][1])
-                d.graphs["draft"]()
-                for channel in ("one", "two", "deep"):
-                    wd[channel].protect_source()
-                d.graphs["first"]()
-                d.first_done.record()
-                wd["one"].publish(d.ones)
-                if s:
-                    wf["two"].install()
-            with torch.cuda.device(i):
-                widths, _, _, _ = prune(f, d, s)
-                commit_f(f, wf, s)
-            # Never launch the speculative second pass before resolving the actual race.
-            swap = bool(s) and not first_wins(f.f_done, d.first_done)
-            if swap:
-                with torch.cuda.device(j):
-                    d.graphs["second"]()
-                    wd["two"].publish(d.ones)
-            f.f_done.synchronize()
-            d.p_done.synchronize()
-            got = f.host_final.tolist()
-            pred = d.host_pred.tolist()
-            done = set()
-            hits = set()
-            for r in s:
-                ids = got[0][r]
-                answer = got[1][r]
-                assert ids[0] == last[r], (step, r, ids[0], last[r])
-                w = widths[r]
-                idx = next((p for p in range(w - 1) if ids[p + 1] != answer[p]), w - 1)
-                anchor = answer[idx]
-                rec = reqs[r]
-                commit = clipped(ids[1 : idx + 1] + [anchor], limit - len(rec["tokens"]), EOS)
-                rec["tokens"].extend(commit)
-                count += len(commit)
-                pos[r] += idx + 1
-                last[r] = anchor
-                if pred[r] == [idx, anchor]:
-                    hits.add(r)
-                if len(rec["tokens"]) == limit or commit[-1] in EOS:
-                    done.add(r)
-            following = tuple(sorted((hits | (live - set(s))) - done))
-            if done:
-                drain()
-            if len(live) == n:
-                full_seconds += perf_counter() - start
-                full_tokens += count
-            s = following
-            live -= done
-            step += 1
-            boot = not live
-            stayed = not swap
-            if swap:
-                i = j
-        drain()
-        return dict(requests=records, full_tokens=full_tokens, full_seconds=full_seconds)
-
 
 def stay_second(n, ix):
     # Same visit id and shadow semantics as the wide graph, but skip rejected proposals.
-    states = n.e.core_multi(n.mine.states(ix, 1, True))
+    states = n.e.core_multi(n.mine.states(ix, S, True))
     for j, key in enumerate(("h", 1, 2)):
         values = torch.stack([s[key] if j == 0 else s["blocks"][key] for s in states])
         n.mine.second[j].index_copy_(0, ix, values)
@@ -266,7 +107,7 @@ def receive_first(n, w):
 
 def keep_local(n):
     # The producer already owns this first pass. Promote only rows still on the accepted path.
-    promote(n.e, n.mine.pos, n.mask, n.e.c.ce)
+    promote(n.e, n.mine.pos, n.mask, n.e.c.cs + S * n.e.c.ncore)
     for field in ("ids", "pos", "fp"):
         getattr(n.peer, field).copy_(getattr(n.mine, field))
 

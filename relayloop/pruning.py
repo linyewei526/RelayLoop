@@ -6,6 +6,8 @@ from itertools import accumulate
 import numpy as np
 import torch
 
+from .config import R, S
+
 
 def layout(slots, cuts, quantum, n):
     widths = [0] * n
@@ -56,9 +58,8 @@ class Compact:
         self.pool = torch.cuda.graph_pool_handle()
         self.mid = {}
         c = node.e.c
-        node.e.late_first = c.visit_id(c.cs, 3)
-        self.visits = torch.arange(node.e.late_first, c.coda_visit(c.L - 1, 3) + 1, device=node.dev)
-        # Full-width plans have no per-tick host memcpy.
+        node.e.late_first = c.visit_id(c.cs, S + 2)
+        self.visits = torch.arange(node.e.late_first, c.coda_visit(c.L - 1, R) + 1, device=node.dev)
         self.dense = node.static.dense
 
     def select(self, slots, cuts, quantum):
@@ -79,12 +80,12 @@ class Compact:
         fp = block.fp.flatten(1, 2).index_select(1, idx)
         sec = block.second.flatten(1, 2).index_select(1, idx)
         feats = {l: fp[5 + j] for j, l in enumerate(n.fx.pre)}
-        feats.update({(l, 1): fp[5 + len(n.fx.pre) + j] for j, l in enumerate(n.fx.core)})
+        feats.update({(l, S): fp[5 + len(n.fx.pre) + j] for j, l in enumerate(n.fx.core)})
         st = dict(
             req=slot,
             pos=pos,
             n=len(idx),
-            pas=2,
+            pas=S + 1,
             shadow=False,
             h=sec[0],
             pre_h=fp[0],
@@ -92,13 +93,15 @@ class Compact:
             blocks=[fp[1], sec[1], sec[2]],
             feat=feats,
         )
-        return n.e.core_multi([st], feat_layers=n.fx.core)[0]
+        for _ in range(S + 1, R):
+            st = n.e.core_multi([st], feat_layers=n.fx.core)[0]
+        return st
 
     def tail(self, st, idx):
         n = self.node
         hn, logits, features = n.e.coda_multi([st], True, feat_layers=n.fx.coda)
         n.fin.view(-1).index_copy_(0, idx, logits.argmax(-1))
-        n.feat.flatten(0, 1).index_copy_(0, idx, n.fx.gather(st, features, hn, d=3))
+        n.feat.flatten(0, 1).index_copy_(0, idx, n.fx.gather(st, features, hn, d=R))
         n.valid.copy_(self.plan[: self.n])
 
     def stage(self, mode, size):
@@ -133,7 +136,7 @@ class Compact:
                     req=slot,
                     pos=pos,
                     n=size,
-                    pas=3,
+                    pas=R,
                     shadow=False,
                     h=get("h"),
                     blocks=[get(("block", j)) for j in range(self.nb)],

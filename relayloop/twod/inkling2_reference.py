@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 """Looped Inkling2 (Inkling-2-Mini) for teacher-forced features, per-depth readouts and the lossless reference.
 
 Runs the tensors of vllm.model_executor.models.inkling2_weights (the fork has no Inkling2 model class and
@@ -630,7 +630,9 @@ class NativeInkling2:
         )
         experts = self.checkpoint.experts(layer)
         # One row per (token, slot), held as it is stored.
-        rows = x.new_zeros((x.shape[0], c.num_experts_per_tok, c.hidden_size), dtype=p.storage or p.dtype)
+        rows = x.new_zeros(
+            (x.shape[0], c.num_experts_per_tok, c.hidden_size), dtype=p.storage or p.dtype
+        )
         for index in torch.unique(ids).tolist():
             token, slot = torch.nonzero(ids == index, as_tuple=True)
             w13, s13, w2, s2 = self._expert(experts, index)
@@ -701,7 +703,9 @@ class NativeInkling2:
 
     def readout_hidden(self, blocks, partial):
         """A token state after the coda -> final-norm states [T, H], the unembedding's input."""
-        mix = attn_res(blocks, partial, self._query("attn_res.output_query"), self.config.attn_res_eps)[0]
+        mix = attn_res(blocks, partial, self._query("attn_res.output_query"), self.config.attn_res_eps)[
+            0
+        ]
         return self._norm(mix, self._w("norm.weight"))
 
     def readout_logits(self, hidden):

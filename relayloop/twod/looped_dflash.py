@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 """Depth-conditioned DFlash drafter weights, caches and kernels for 2DSD.
 
 The export loader, verified-prefix context projection and attention helpers
@@ -90,7 +90,11 @@ class LoopedDFlashAdapter:
         self.eps = float(config["rms_norm_eps"])
         self.q_size = self.num_heads * self.head_dim
         self.kv_size = self.num_kv_heads * self.head_dim
-        self.native = False
+        self.native = use_native_ops and self.device.type == "cuda"
+        if self.native:
+            from vllm import _custom_ops
+
+            self._ops = _custom_ops
         self.use_cuda_graph = use_cuda_graph and self.native
         if batched_graph_min_calls < 1:
             raise ValueError("Batched graph minimum calls must be positive")
@@ -152,7 +156,9 @@ class LoopedDFlashAdapter:
                     weight(a + "q_norm.weight"),
                     weight(a + "k_norm.weight"),
                     weight(a + "o_proj.weight"),
-                    tensor(torch.cat([weights[p + "mlp." + x + "_proj.weight"] for x in ("gate", "up")])),
+                    tensor(
+                        torch.cat([weights[p + "mlp." + x + "_proj.weight"] for x in ("gate", "up")])
+                    ),
                     weight(p + "mlp.down_proj.weight"),
                 )
             )
@@ -273,7 +279,9 @@ class LoopedDFlashAdapter:
     def _project_context_forward(self, features, positions):
         """Tensor-only projection, also used inside the loop-context query graph."""
         ctx = self._rms(F.linear(features.to(self.dtype), self.fc), self.hidden_norm)
-        kv = F.linear(ctx, self.context_kv).view(-1, self.num_layers, 2, self.num_kv_heads, self.head_dim)
+        kv = F.linear(ctx, self.context_kv).view(
+            -1, self.num_layers, 2, self.num_kv_heads, self.head_dim
+        )
         keys = kv[:, :, 0].permute(1, 0, 2, 3).contiguous()
         keys = self._rms(keys, self.context_k_norm)
         keys = self._rotate(keys.flatten(0, 1), positions.repeat(self.num_layers)).view_as(keys)

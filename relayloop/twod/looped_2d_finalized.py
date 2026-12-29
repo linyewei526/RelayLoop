@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 """Two-dimensional speculative decoding (2DSD) for looped language models.
 
 Block review at an early loop readout with frozen suffixes, deeper-loop
@@ -649,7 +649,9 @@ class FinalizedTreeExecutor:
                 from .inkling2_sampling import shortlist
 
                 self.nucleus_calls += 1
-                probs, self._missing = shortlist(logits, self.temperature, self.top_p, self.nucleus_width)
+                probs, self._missing = shortlist(
+                    logits, self.temperature, self.top_p, self.nucleus_width
+                )
                 self._short = self._missing.any()
                 return probs
             return self._sorted_distributions(logits, depths)

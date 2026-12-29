@@ -4,8 +4,15 @@ import json
 import math
 from statistics import mean
 
-NAMES = {"ar": "AR", "dflash2": "DFlash2", "2dsd": "2DSD", "ssd": "SSD", "relayloop": "RelayLoop"}
-NAMES.update({k + "-dp2": NAMES[k] + " + DP2" for k in ("ar", "dflash2", "2dsd")})
+NAMES = {
+    "ar": "AR",
+    "loopspec": "LoopSpec",
+    "dflash2": "DFlash2",
+    "2dsd": "2DSD",
+    "ssd": "SSD",
+    "relayloop": "RelayLoop",
+}
+NAMES.update({k + "-dp2": NAMES[k] + " + DP2" for k in ("ar", "loopspec", "dflash2", "2dsd")})
 LABELS = {
     "gsm8k": "GSM8K",
     "math500": "MATH-500",
@@ -65,7 +72,7 @@ def render(out, manifest, done):
     benches = manifest["benchmarks"]
     expected = manifest["cells"]
     lines = [
-        "# RelayLoop · Throughput",
+        f"# RelayLoop · {manifest['config']} · Throughput",
         "",
         f"{len(done)}/{len(expected)} evaluations complete. Averages weight available benchmarks equally.",
         "",
@@ -95,5 +102,5 @@ def render(out, manifest, done):
             lines.append(row([str(c), NAMES[m], *values, avg]))
         lines.append("")
     if any(v.get("decode_tps") is None for v in done.values()):
-        lines.append("N/A means no full-concurrency decode interval was recorded. This includes older total-only results.")
+        lines.append("N/A means no full-concurrency decode interval was recorded.")
     atomic(out / "report.md", "\n".join(lines).rstrip() + "\n")

@@ -11,7 +11,7 @@ from safetensors import safe_open
 
 from .config import CAPACITY, RING_HISTORY
 
-"""VarLoop checkpoints, three-pass execution, Marlin experts and compiled layer operations."""
+"""VarLoop checkpoints, multi-pass execution, Marlin experts and compiled layer operations."""
 
 
 def rms_w(x, w, eps):
@@ -102,6 +102,12 @@ class Engine:
         self.nv_main = c.num_visits()
         # per request: main visits (+ an equal shadow region); requests (nreq > 1) get consecutive regions
         self.nv_req = self.nv_main * (2 if getattr(self, "shadow", False) else 1)
+        if RING_HISTORY and getattr(self, "nreq", 1) >= 8:
+            from .config import S
+
+            self.nv_main = max(len(c.visits()), c.coda_visit(c.L - 1, S) + 1)
+            shadow = c.cs + (S + 1) * c.ncore if getattr(self, "shadow", False) else 0
+            self.nv_req = self.nv_main + shadow
         nv = self.nv_req * getattr(self, "nreq", 1)
         kvd = c.nkv * c.hd
         z = lambda *s: torch.zeros(*s, dtype=self.dt, device=self.dev)
@@ -528,7 +534,8 @@ def load_raw(path, device="cuda", passes=None, experts="marlin", layers=None, ep
             El = E // world
             sl = slice(rank * El, (rank + 1) * El)
             raw = {
-                k: (t[sl].contiguous() if t.dim() >= 1 and t.shape[0] == E else t) for k, t in raw.items()
+                k: (t[sl].contiguous() if t.dim() >= 1 and t.shape[0] == E else t)
+                for k, t in raw.items()
             }
             emap = torch.full((E,), -1, dtype=torch.int32, device=device)
             emap[sl] = torch.arange(El, dtype=torch.int32, device=device)

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The 2DSD Authors
-# Modified by RelayLoop for standalone, batched three-pass inference.
+# Modified by RelayLoop for standalone batched inference with configurable loop depth.
 """Static-shape tree runner of Inkling 2 for the 2DSD executor.
 
 The computation of ``Inkling2BatchRunner`` with tensor shapes and control flow
@@ -227,7 +227,9 @@ class Inkling2GraphRunner(Inkling2BatchRunner):
         self.core_tap = zeros(self.R, scratch, len(self.core_taps), hidden)
         self.feat = zeros(len(self.depth_list), scratch, self.nf * hidden)
         self.slot_pos = torch.zeros(scratch, dtype=torch.long, device=device)
-        self._arange = torch.arange(max(self.max_len, self.window_size, c.rel_extent, 256), device=device)
+        self._arange = torch.arange(
+            max(self.max_len, self.window_size, c.rel_extent, 256), device=device
+        )
         self._length = torch.zeros((), dtype=torch.long, device=device)
         self._origin = torch.zeros((), dtype=torch.long, device=device)
         # The same two numbers as the kernel takes them, and the origin of a full-attention prefix.
@@ -635,7 +637,10 @@ class Inkling2GraphRunner(Inkling2BatchRunner):
         model = self.model
         weight = self._cached("embed_norm", lambda: model._w("embed_norm.weight").contiguous())
         return ops.rms_norm(
-            model.checkpoint.embedding[tokens], weight, self.config.rms_norm_eps, out_dtype=torch.bfloat16
+            model.checkpoint.embedding[tokens],
+            weight,
+            self.config.rms_norm_eps,
+            out_dtype=torch.bfloat16,
         ).to(self.dtype)
 
     def _core(self, r, capacity, later):
@@ -644,7 +649,10 @@ class Inkling2GraphRunner(Inkling2BatchRunner):
         bank = None
         if later:  # rows of the first pass read a stale bank and discard the blend
             before = (r.plane - 1).clamp(min=0)
-            bank = [*self.core_blocks[before, r.slot][:, 1:].unbind(1), self.core_partial[before, r.slot]]
+            bank = [
+                *self.core_blocks[before, r.slot][:, 1:].unbind(1),
+                self.core_partial[before, r.slot],
+            ]
         for layer in self.core:
             if layer in self.core_taps:
                 self.core_tap[r.plane, r.slot, self.core_taps.index(layer)] = partial
@@ -672,7 +680,9 @@ class Inkling2GraphRunner(Inkling2BatchRunner):
                 else coda[layer]
                 for layer in self.feature_layers
             ]
-            self.feat[r.plane, r.slot] = torch.cat([*taps, *([hidden] if self.final_feature else [])], -1)
+            self.feat[r.plane, r.slot] = torch.cat(
+                [*taps, *([hidden] if self.final_feature else [])], -1
+            )
         logits = self._coda_logits(hidden)
         return logits, logits.argmax(-1)
 
@@ -773,7 +783,9 @@ class Inkling2GraphRunner(Inkling2BatchRunner):
         )
         return self._cached(
             (layer, "norms"),
-            lambda: torch.stack([self.model._lw(layer, name + ".weight") for name in names]).contiguous(),
+            lambda: torch.stack(
+                [self.model._lw(layer, name + ".weight") for name in names]
+            ).contiguous(),
         )
 
     def _controllers(self, layer):
@@ -1249,7 +1261,8 @@ class Inkling2GraphRunner(Inkling2BatchRunner):
         half = torch.bfloat16
         if rel_states.dtype == half:  # [n, heads, d_rel] with the stored projection [d_rel, extent]
             proj = self._cached(
-                (layer, "rel_proj"), lambda: self._half(layer, "attn.rel_logits_proj.proj").T.contiguous()
+                (layer, "rel_proj"),
+                lambda: self._half(layer, "attn.rel_logits_proj.proj").T.contiguous(),
             )
             rel = ops.gemv_any(rel_states.reshape(-1, rel_states.shape[-1]), proj, half).view(
                 *rel_states.shape[:-1], -1

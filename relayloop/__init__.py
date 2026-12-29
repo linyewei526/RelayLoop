@@ -1,1 +1,1 @@
-"""RelayLoop for three-pass VarLoop inference."""
+"""Offline RelayLoop inference for VarLoop and Dory."""

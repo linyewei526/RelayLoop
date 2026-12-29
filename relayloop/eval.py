@@ -16,7 +16,18 @@ from .data import FILES, build
 from .report import NAMES, dump, filename, rates, read, render, validate
 
 CONCURRENCY = (1, 2, 4, 8, 16)
-METHODS = ("ar", "dflash2", "2dsd", "ar-dp2", "dflash2-dp2", "2dsd-dp2", "ssd", "relayloop")
+METHODS = (
+    "ar",
+    "loopspec",
+    "dflash2",
+    "2dsd",
+    "ar-dp2",
+    "loopspec-dp2",
+    "dflash2-dp2",
+    "2dsd-dp2",
+    "ssd",
+    "relayloop",
+)
 PAIR = {"ssd", "relayloop"}
 
 
@@ -33,8 +44,15 @@ def arguments():
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
-    p.add_argument("--model-path", type=Path, required=True, help="Local VarLoop target directory")
-    p.add_argument("--draft-path", type=Path, help="Local DFlash2 directory (optional for AR only)")
+    p.add_argument(
+        "--config",
+        choices=("varloop-3-1", "varloop-5-2", "dory-4-1", "dory-4-2"),
+        help="Model family, total loops, early verification depth (default varloop-3-1)",
+    )
+    p.add_argument("--model-path", type=Path, required=True, help="Local target directory")
+    p.add_argument(
+        "--draft-path", type=Path, help="Local DFlash2 directory (optional for AR and LoopSpec)"
+    )
     p.add_argument(
         "--dataset-path", type=Path, required=True, help="Directory containing the benchmark splits"
     )
@@ -67,10 +85,19 @@ def arguments():
     run.add_argument("--resume", type=Path, help="Reuse completed cells in an existing run")
     a = p.parse_args()
     old = read(a.resume / "manifest.json") if a.resume else {}
-    for k in ("benchmarks", "methods", "concurrency", "max_new_tokens", "sample_limit", "save_tokens"):
+    for k in (
+        "config",
+        "benchmarks",
+        "methods",
+        "concurrency",
+        "max_new_tokens",
+        "sample_limit",
+        "save_tokens",
+    ):
         if getattr(a, k) is None and k in old:
             val = old[k]
             setattr(a, k, ",".join(map(str, val)) if isinstance(val, list) else val)
+    a.config = a.config or "varloop-3-1"
     try:
         a.methods = select(a.methods, METHODS)
         a.concurrency = select(a.concurrency, CONCURRENCY, int)
@@ -93,9 +120,13 @@ def arguments():
     if not cells:
         p.error("DP2 needs total concurrency of at least two")
     if any(m in PAIR or m.endswith("-dp2") for m, c, b in cells) and len(a.gpus) != 2:
-        p.error("SSD, RelayLoop and DP2 require two GPUs. For one GPU select --methods ar,dflash2,2dsd")
-    if not a.draft_path and any(m not in ("ar", "ar-dp2") for m, c, b in cells):
-        p.error("--draft-path is required when using speculative decoding")
+        p.error(
+            "SSD, RelayLoop and DP2 require two GPUs. For one GPU select --methods ar,loopspec,dflash2,2dsd"
+        )
+    if not a.draft_path and any(
+        m not in ("ar", "ar-dp2", "loopspec", "loopspec-dp2") for m, c, b in cells
+    ):
+        p.error("--draft-path is required for methods using a draft model")
     return a, cells, old
 
 
@@ -115,8 +146,15 @@ def devices(indices):
     return chosen
 
 
-def capacity(m, rows, limit):
+def capacity(m, rows, limit, config):
+    if config.startswith("dory"):
+        n = max(len(r["ids"]) for r in rows) + max(limit, 1024) + 257
+        # V1 uses one shared short-prompt shape across benchmarks and a larger one for MBPP.
+        minimum = 2304 if limit == 1024 and not m.startswith(("loopspec", "2dsd")) else 1536
+        return max(minimum, (n + 255) // 256 * 256)
     needed = max(len(r["ids"]) for r in rows) + limit + 96
+    if m.startswith("loopspec"):
+        return ((needed + 63) // 64) * 64
     cap = next((n for n in (1536, 2560, 3648) if n >= needed), ((needed + 63) // 64) * 64)
     return cap if m.startswith("2dsd") else max(3648, cap)
 
@@ -140,6 +178,7 @@ def parameters(a, cells, out, uuids):
     draft = a.draft_path.expanduser().resolve() if a.draft_path else None
     data = a.dataset_path.expanduser().resolve()
     opts = dict(
+        config=a.config,
         benchmarks=a.benchmarks,
         concurrency=a.concurrency,
         methods=a.methods,
@@ -154,13 +193,17 @@ def parameters(a, cells, out, uuids):
         cells=list(map(list, cells)),
     )
     cfg = read(target / "config.json")
-    if cfg.get("text_config", cfg).get("model_type") != "inkling2_loop_text":
-        raise ValueError("Expected TML-d24-varloop-research")
+    dory = a.config.startswith("dory")
+    expected = "DoryForCausalLM" if dory else "Inkling2LoopForConditionalGeneration"
+    if expected not in cfg.get("architectures", []):
+        raise ValueError(f"Expected {expected} for {a.config}")
     if draft:
         config = read(draft / "config.json")
         info = config.get("loopedtf_drafter", {})
-        if not info.get("dflash2") or info.get("target_loops") != 3 or config.get("block_size") != 8:
-            raise ValueError("Expected the VarLoop DFlash2 export with 3 loops and block size 8")
+        if not info.get("dflash2") or (info.get("target_loops"), config.get("block_size")) != (
+            (4, 16) if dory else (3, 8)
+        ):
+            raise ValueError(f"Incompatible DFlash2 checkpoint for {a.config}")
     return opts
 
 
@@ -176,6 +219,8 @@ def launch(a, manifest, m, c, cap, paths, out, refresh):
         CUDA_VISIBLE_DEVICES=",".join(ids),
         CUDA_DEVICE_ORDER="PCI_BUS_ID",
         HF_HUB_OFFLINE="1",
+        RELAYLOOP_CONFIG=a.config,
+        RELAYLOOP_DP=str(int(dp)),
         RELAYLOOP_TARGET=manifest["model"],
         RELAYLOOP_DRAFT=manifest["draft"],
         RELAYLOOP_CAPACITY=str(cap),
@@ -195,7 +240,7 @@ def launch(a, manifest, m, c, cap, paths, out, refresh):
         limit=a.max_new_tokens,
         samples=a.sample_limit,
     )
-    argv = [sys.executable, "-u", "-m", "relayloop.worker", json.dumps(spec)]
+    argv = [sys.executable, "-u", "-m", f"{__package__}.worker", json.dumps(spec)]
     log = out / "logs" / f"{m}_{c}_{datetime.now():%Y%m%d-%H%M%S-%f}.log"
     print(f"Preparing {NAMES[m]} at C={c}, capacity {cap}. Log {log}", flush=True)
     with log.open("x") as stream:
@@ -272,7 +317,7 @@ def main():
             if record(key):
                 continue
             m, c, b = key
-            pending[m, c, capacity(m, data[b], a.max_new_tokens)].append(key)
+            pending[m, c, capacity(m, data[b], a.max_new_tokens, a.config)].append(key)
         render(out, manifest, done)
         for (m, c, cap), keys in pending.items():
             paths = [
