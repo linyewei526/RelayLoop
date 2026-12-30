@@ -4,48 +4,11 @@
 
 RelayLoop splits a looped transformer's recurrent computation across two GPUs. While one GPU finishes verifying a block, the other drafts the next block and starts verifying it. The GPUs can exchange roles as soon as the next block is ready. RelayLoop uses existing DFlash2 weights and requires no additional training.
 
-Across four configurations of VarLoop and Dory, RelayLoop achieves **3.61–4.80×** the decode throughput of autoregressive decoding (AR) and **1.41–1.50×** that of DFlash2 with one request. With 2–16 concurrent requests, it reaches **3.00–4.52×** AR and **1.04–1.39×** DFlash2 with two data-parallel replicas of each baseline.
-
-### VarLoop · Loop 3 · Early 1
-
-<details open>
-<summary><strong>C = 1</strong> · 263.25 decode tok/s · <strong>3.61×</strong></summary>
-
-![VarLoop · Loop 3 · Early 1, C = 1. Full-concurrency decode speedup over AR across six benchmarks.](assets/varloop-3-1-c1.png)
-
-</details>
-
-<details>
-<summary><strong>C = 2</strong> · 436.01 decode tok/s · <strong>3.00×</strong></summary>
-
-![VarLoop · Loop 3 · Early 1, C = 2. Full-concurrency decode speedup over AR across six benchmarks.](assets/varloop-3-1-c2.png)
-
-</details>
-
-<details>
-<summary><strong>C = 4</strong> · 707.09 decode tok/s · <strong>3.13×</strong></summary>
-
-![VarLoop · Loop 3 · Early 1, C = 4. Full-concurrency decode speedup over AR across six benchmarks.](assets/varloop-3-1-c4.png)
-
-</details>
-
-<details>
-<summary><strong>C = 8</strong> · 1,116.82 decode tok/s · <strong>3.10×</strong></summary>
-
-![VarLoop · Loop 3 · Early 1, C = 8. Full-concurrency decode speedup over AR across six benchmarks.](assets/varloop-3-1-c8.png)
-
-</details>
-
-<details>
-<summary><strong>C = 16</strong> · 1,648.23 decode tok/s · <strong>3.04×</strong></summary>
-
-![VarLoop · Loop 3 · Early 1, C = 16. Full-concurrency decode speedup over AR across six benchmarks.](assets/varloop-3-1-c16.png)
-
-</details>
+On VarLoop with five loops and early verification after Loop 2, RelayLoop achieves **3.99×** the decode throughput of autoregressive decoding (AR) and **1.50×** that of DFlash2 with one request. With 2–16 concurrent requests, it reaches **3.38–3.55×** AR and **1.18–1.28×** DFlash2 when each baseline runs two data-parallel replicas.
 
 ### VarLoop · Loop 5 · Early 2
 
-<details>
+<details open>
 <summary><strong>C = 1</strong> · 189.65 decode tok/s · <strong>3.99×</strong></summary>
 
 ![VarLoop · Loop 5 · Early 2, C = 1. Full-concurrency decode speedup over AR across six benchmarks.](assets/varloop-5-2-c1.png)
@@ -77,80 +40,6 @@ Across four configurations of VarLoop and Dory, RelayLoop achieves **3.61–4.80
 <summary><strong>C = 16</strong> · 1,253.58 decode tok/s · <strong>3.51×</strong></summary>
 
 ![VarLoop · Loop 5 · Early 2, C = 16. Full-concurrency decode speedup over AR across six benchmarks.](assets/varloop-5-2-c16.png)
-
-</details>
-
-### Dory 1.0-4B · Loop 4 · Early 1
-
-<details>
-<summary><strong>C = 1</strong> · 248.44 decode tok/s · <strong>4.80×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 1, C = 1. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-1-c1.png)
-
-</details>
-
-<details>
-<summary><strong>C = 2</strong> · 459.06 decode tok/s · <strong>4.43×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 1, C = 2. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-1-c2.png)
-
-</details>
-
-<details>
-<summary><strong>C = 4</strong> · 828.04 decode tok/s · <strong>4.16×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 1, C = 4. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-1-c4.png)
-
-</details>
-
-<details>
-<summary><strong>C = 8</strong> · 1,512.88 decode tok/s · <strong>3.92×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 1, C = 8. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-1-c8.png)
-
-</details>
-
-<details>
-<summary><strong>C = 16</strong> · 2,324.72 decode tok/s · <strong>3.37×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 1, C = 16. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-1-c16.png)
-
-</details>
-
-### Dory 1.0-4B · Loop 4 · Early 2
-
-<details>
-<summary><strong>C = 1</strong> · 245.81 decode tok/s · <strong>4.75×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 2, C = 1. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-2-c1.png)
-
-</details>
-
-<details>
-<summary><strong>C = 2</strong> · 467.31 decode tok/s · <strong>4.52×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 2, C = 2. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-2-c2.png)
-
-</details>
-
-<details>
-<summary><strong>C = 4</strong> · 849.95 decode tok/s · <strong>4.27×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 2, C = 4. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-2-c4.png)
-
-</details>
-
-<details>
-<summary><strong>C = 8</strong> · 1,512.19 decode tok/s · <strong>3.92×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 2, C = 8. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-2-c8.png)
-
-</details>
-
-<details>
-<summary><strong>C = 16</strong> · 2,305.33 decode tok/s · <strong>3.34×</strong></summary>
-
-![Dory 1.0-4B · Loop 4 · Early 2, C = 16. Full-concurrency decode speedup over AR across six benchmarks.](assets/dory-4-2-c16.png)
 
 </details>
 
